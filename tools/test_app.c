@@ -1,0 +1,89 @@
+/* SPDX-License-Identifier: MPL-2.0
+ * bhrikk: presses the buttons and listens. test_app scratch_dir */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include "../src/app.h"
+#include "../src/gfx.h"
+static float T, rms, pk, step;
+static int fails, bad;
+static void run(float s)
+{
+    static float b[2 * 735];
+    static float last;
+    double e = 0;
+    int i, k, n = (int)(s * 60 + 0.5f);
+    pk = step = 0;
+    for (i = 0; i < n; i++) {
+        T += 1.0f / 60;
+        app_tick(T);
+        eng_render(b, 735);
+        for (k = 0; k < 1470; k++) {
+            if (!isfinite(b[k])) bad++;
+            e += b[k] * b[k];
+            pk = fmaxf(pk, fabsf(b[k]));
+            if (!(k & 1)) { step = fmaxf(step, fabsf(b[k] - last)); last = b[k]; }
+        }
+    }
+    rms = n ? (float)sqrt(e / (1470.0 * n)) : 0;
+}
+static void dn(int b) { app_button(b, 1, T); run(0.05f); }
+static void up(int b) { app_button(b, 0, T); run(0.05f); }
+static void tap(int b) { dn(b); up(b); }
+#define OK(c, ...) do { int o_ = (c); printf("%s  ", o_ ? "ok  " : "FAIL"); printf(__VA_ARGS__); puts(""); fails += !o_; } while (0)
+static const int P[8] = {B_LEFT, B_DOWN, B_UP, B_RIGHT, B_Y, B_B, B_X, B_A};
+static long state(const char *d, char *o)
+{
+    char p[300]; FILE *f; long n;
+    snprintf(p, sizeof p, "%s/state.txt", d);
+    f = fopen(p, "r"); if (!f) return 0;
+    n = (long)fread(o, 1, 60000, f); o[n] = 0; fclose(f); return n;
+}
+int main(int c, char **v)
+{
+    static char a[60001], b[60001], p[600];
+    const char *d = c > 1 ? v[1] : "/tmp/bhrikk-test";
+    int i, n;
+    float x, y;
+    mkdir(d, 0755);
+    snprintf(p, sizeof p, "%s/state.txt", d); remove(p);
+    gfx_init(); eng_init(44100); app_init(d, d);
+    run(5); OK(rms > 0.01f, "the first start drones by itself: rms %.3f", rms);
+    tap(B_START); run(40); OK(rms < 0.2f && pk < 1, "released, tail so far peak %.3f", pk);
+    for (i = 0; i < 20; i++) tap(B_L1);
+    tap(B_START); run(4); OK(rms > 0.01f, "HOLD on again: rms %.3f", rms);
+    n = eng_note_now(); tap(B_R1); OK(eng_note_now() > n, "R1 steps BASIS up: %d to %d", n, eng_note_now());
+    dn(B_R2); tap(B_R1); up(B_R2); OK(eng_note_now() > n + 11, "R2 + R1 an octave: %d", eng_note_now());
+    x = eng_live(P_MORPH); dn(B_DOWN); run(1.0f); up(B_DOWN); run(0.3f); OK(eng_live(P_MORPH) != x, "holding DOWN runs the picked knob");
+    dn(B_B); dn(B_Y); x = eng_live(P_FUSE); y = eng_live(P_WARP); dn(B_UP); run(1); up(B_UP); up(B_Y); up(B_B); run(0.3f);
+    OK(eng_live(P_FUSE) > x + 5 && eng_live(P_WARP) > y + 5, "two knobs held turn together (%.0f, %.0f)", eng_live(P_FUSE) - x, eng_live(P_WARP) - y);
+    tap(B_B); tap(B_B); run(0.5f); OK(fabsf(eng_live(P_FUSE) - 40) < 2, "twice: FUSE back at its start (%.1f)", eng_live(P_FUSE));
+    dn(B_R2); tap(B_X); tap(B_START); tap(B_B); tap(B_B); up(B_R2); run(0.5f); OK(fabsf(eng_live(P_FUSE) - 40) < 2, "dice thrown twice and undone twice");
+    /* KEYS with HOLD off: silence between, a note while held */
+    tap(B_START); tap(B_F2); run(1); dn(B_X); run(1); n = eng_note_now(); up(B_X); OK(n > 0, "KEYS: X sounds note %d", n);
+    run(0.1f); OK(eng_note_now() < 0, "and lets go"); tap(B_F2); tap(B_START);
+    /* the scenes, at once and gliding, looking for clicks */
+    tap(B_SELECT); for (i = 0; i < 8; i++) tap(B_L1);
+    for (i = 0; i < 8; i++) { tap(P[i]); run(0.5f); x = step; run(7.5f); OK(rms > 0.01f && pk < 0.99f && !bad, "scene %d: rms %5.1f dB, peak %.2f, note %d (step %.2f while changing, %.2f after)", i + 1, 20 * log10f(rms), pk, eng_note_now(), x, step); }
+    tap(P[1]); run(6); tap(P[2]); run(2); OK(eng_note_now() == 38, "after the walking bass LONG NAVE is on its own note (%d)", eng_note_now());
+    for (i = 0; i < 2; i++) tap(B_R1);
+    dn(P[7]); run(1); up(P[7]); run(0.5f); OK(eng_note_now() == 38, "holding a pad stores and does not load");
+    tap(P[0]); run(1); tap(P[7]); run(3); OK(eng_note_now() == 38, "and it comes back (%d)", eng_note_now());
+    tap(B_SELECT);
+    /* FREEZE: it keeps sounding with the VCA shut */
+    tap(B_F1); tap(B_START); run(30); OK(rms > 0.003f, "frozen and released for 30 s: rms %.4f", rms); tap(B_F1); tap(B_START);
+    /* saved and loaded: the same */
+    app_save(1); state(d, a); app_init(d, d); app_save(1); state(d, b); OK(strlen(a) > 5000 && !strcmp(a, b), "the state survives a restart (%zu bytes)", strlen(a));
+    { FILE *f = fopen(p, "w"); fputs("bhrikk 1\nnow 99 -4 77 5 -1 900\nshared nan 1e9\nalgo 3 xx\nscene 44 1 1 a\nscene 2 -9 4000 \n", f); fclose(f); }
+    app_init(d, d); run(2); OK(!bad, "a broken state file does no harm");
+    /* the recorder */
+    snprintf(p, sizeof p, "%s/rec.wav", d); rec_start(p); 
+    for (i = 0; i < 20; i++) { run(0.25f); { extern int usleep(unsigned); usleep(30000); } }
+    rec_stop(); { struct stat s; unsigned h[11]; FILE *f = fopen(p, "rb"); stat(p, &s); n = (int)fread(h, 4, 11, f); fclose(f); OK(n == 11 && h[10] == (unsigned)s.st_size - 44 && h[10] == 5 * 44100 * 4 && !rec_dropped(), "a five second WAV of the right length (%ld bytes)", (long)s.st_size); }
+    /* a monkey */
+    srand(3); for (i = 0; i < 6000; i++) { int k = rand() % NBTN; if (k == B_MENU || (k == B_A && rand() % 3)) continue; app_button(k, rand() & 1, T); run(0.034f); if (i % 7 == 0) app_draw(T); }
+    OK(!bad, "6000 random presses: no NaN");
+    printf("%d failed\n", fails); return fails != 0;
+}

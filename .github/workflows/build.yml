@@ -1,0 +1,41 @@
+# Tests the instrument, builds the Brick's binary and makes the zips for the SD card.
+# On every pull request, by hand, and from release.yml on every push to main.
+name: Build
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Render every algorithm, torture test, press the buttons
+        run: ./build.sh test
+
+      - name: Get the cross compiler
+        run: python3 -m pip install --user --break-system-packages ziglang==0.13.0
+
+      - name: Build for the Brick and make the zips
+        run: ./build.sh package
+
+      - name: Start the Brick's binary under emulation
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq qemu-user-static libc6-arm64-cross
+          mkdir -p build/arm-shots
+          qemu-aarch64-static -L /usr/aarch64-linux-gnu build/brick/bhrikk --shots build/arm-shots
+          test -s build/arm-shots/main.bmp
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bhrikk-zips
+          path: dist/*.zip
+          if-no-files-found: error

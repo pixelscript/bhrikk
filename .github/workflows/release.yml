@@ -1,0 +1,47 @@
+# Every push to main: build and test, then let release-please keep its release pull request up to date.
+# Merging that pull request makes the tag and the GitHub release, and the zips from this same run go onto it.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          # Optional: with a token of your own in this secret, the release pull request runs the Build workflow too.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+
+      - uses: actions/download-artifact@v8
+        if: ${{ steps.release.outputs.release_created }}
+        with:
+          name: bhrikk-zips
+          path: dist
+
+      - name: Put the zips on the release
+        if: ${{ steps.release.outputs.release_created }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: gh release upload "$TAG" dist/*.zip --clobber
