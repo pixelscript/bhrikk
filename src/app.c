@@ -7,6 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "gfx.h"
+#include "presets.h"
 
 const char *const BTN_NAME[NBTN] = {"UP", "DOWN", "LEFT", "RIGHT", "A", "B", "X", "Y", "L1", "R1", "L2", "R2", "SELECT", "START", "MENU", "F1", "F2"};
 
@@ -22,7 +23,7 @@ static struct {
     scene sc[NSC];
 } S;
 
-enum { O_NONE, O_SCENES, O_MENU, O_HELP };
+enum { O_NONE, O_SCENES, O_MENU, O_HELP, O_PRESETS, O_NAME };
 static struct {
     char dir[512], rec[512];
     int page, sel, over, menu, sure;                /* over: O_* */
@@ -34,8 +35,11 @@ static struct {
     int note_of[NBTN];                              /* what a held button plays */
     int slot, stored;                               /* the last scene */
     struct { int on; float t0, len; scene to; float from[NK]; } mo;     /* a scene on its way */
-    struct { int algo, basis; float k[NK]; } undo[16];
+    sound undo[16];
     int nundo;
+    int pre, pre_top;                               /* the preset list: 0 is "save", then the presets; the first row shown */
+    char name[PRE_NAME + 1];                        /* the name being typed */
+    int cur, renames;                               /* where in it; which preset gets it (-1: a new one) */
     float say_t;
     char say[64];
     int dirty, quit, learn;
@@ -250,13 +254,14 @@ void app_save(int now)
         save();
 }
 
-void app_init(const char *data_dir, const char *rec_dir)
+void app_init(const char *data_dir, const char *rec_dir, const char *preset_dir)
 {
     int i;
     memset(&U, 0, sizeof U);
     memset(&S, 0, sizeof S);
     snprintf(U.dir, sizeof U.dir, "%s", data_dir);
     snprintf(U.rec, sizeof U.rec, "%s", rec_dir);
+    pre_init(preset_dir);
     U.rnd = (uint32_t)time(NULL) | 1u;
     U.slot = -1;
     U.say_t = -10;
@@ -281,6 +286,7 @@ void app_init(const char *data_dir, const char *rec_dir)
     eng_basis(S.basis, 0);
     eng_hold(S.hold);
 }
+int app_presets_row(void) { return U.pre; }
 int app_quit(void) { return U.quit; }
 int app_buffer(void) { return BUFS[S.buf]; }
 int app_wants_learn(void)
@@ -298,15 +304,20 @@ static void algo_set(int a)
     eng_algo(S.algo);
     push();
 }
+static void sound_now(sound *s)
+{
+    s->algo = S.algo;
+    s->basis = S.basis;
+    s->root = S.root;
+    all_knobs(s->k);
+}
 static void remember(void)
 {
     if (U.nundo == 16) {
         memmove(U.undo, U.undo + 1, sizeof U.undo[0] * 15);
         U.nundo--;
     }
-    U.undo[U.nundo].algo = S.algo;
-    U.undo[U.nundo].basis = S.basis;
-    all_knobs(U.undo[U.nundo++].k);
+    sound_now(&U.undo[U.nundo++]);
 }
 static void set_all(int algo, const float *k)
 {
@@ -327,16 +338,23 @@ static void basis_set(int n)
     eng_basis(n, S.hold);
     touch();
 }
+static void sound_set(const sound *s)
+{
+    U.mo.on = 0;
+    if (S.root != s->root) {
+        S.root = s->root;
+        eng_root(S.root);
+    }
+    set_all(s->algo, s->k);
+    basis_set(s->basis);
+}
 static void undo(void)
 {
     if (!U.nundo) {
         app_say("NOTHING TO UNDO");
         return;
     }
-    U.mo.on = 0;
-    U.nundo--;
-    set_all(U.undo[U.nundo].algo, U.undo[U.nundo].k);
-    basis_set(U.undo[U.nundo].basis);
+    sound_set(&U.undo[--U.nundo]);
     app_say("UNDONE");
 }
 static float dice(int lo, int hi) { return (float)(lo + (int)(rnd() % (uint32_t)(hi - lo + 1))); }
@@ -458,7 +476,179 @@ static void let_go(void)                            /* before the buttons mean s
     }
 }
 
-enum { MI_ROOT, MI_REC, MI_HELP, MI_BUF, MI_RALGO, MI_RALL, MI_LEARN, MI_QUIT, NMENU };
+/* ---------------------------------------------------------------- presets --- */
+#define ROWS 9
+static void presets_at(int row)                     /* the list, read afresh, with that row in view */
+{
+    pre_scan();
+    U.pre = in(row, 0, pre_count());
+    U.pre_top = in(U.pre_top, U.pre - ROWS + 1, U.pre);
+    U.pre_top = in(U.pre_top, 0, pre_count() + 1 > ROWS ? pre_count() + 1 - ROWS : 0);
+    U.sure = 0;
+}
+static void presets_open(void)
+{
+    let_go();
+    U.over = O_PRESETS;
+    presets_at(U.pre);
+}
+static void preset_load(int i)
+{
+    sound s;
+    int k, a = pre_algo(i);
+    if (a >= 0) {
+        s = (sound){.algo = a, .basis = S.basis, .root = S.root};
+        for (k = 0; k < NK; k++)
+            s.k[k] = init_of(a, k);
+    }
+    if (a < 0 || pre_load(i, &s)) {
+        app_say("CANNOT READ THIS ONE");
+        return;
+    }
+    remember();
+    sound_set(&s);
+    U.slot = -1;
+    app_say("LOADED");
+}
+static void name_ask(int renames)                   /* renames: the preset, or -1 for a new one */
+{
+    int i;
+    const char *c;
+    U.renames = renames;
+    memset(U.name, 0, sizeof U.name);
+    if (renames >= 0) {
+        for (i = 0, c = pre_name(renames); *c && i < PRE_NAME; c++) {
+            char u = *c >= 'a' && *c <= 'z' ? (char)(*c - 32) : *c;
+            U.name[i++] = (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9') || u == '-' ? u : ' ';
+        }
+    } else {                                        /* the algorithm and the first number that is free */
+        for (i = 1; i < 1000; i++) {
+            snprintf(U.name, sizeof U.name, "%.15s %u", FK_ALGOS[S.algo].name, (unsigned)i % 1000u);
+            if (pre_find(U.name) < 0)
+                break;
+        }
+    }
+    U.cur = in((int)strlen(U.name), 0, PRE_NAME - 1);
+    U.over = O_NAME;
+}
+static void name_done(void)
+{
+    sound s;
+    char nm[PRE_NAME + 1];
+    int o, a = 0, b;
+    while (U.name[a] == ' ')
+        a++;
+    snprintf(nm, sizeof nm, "%s", U.name + a);
+    for (b = (int)strlen(nm); b > 0 && nm[b - 1] == ' '; b--)
+        nm[b - 1] = 0;
+    o = pre_find(nm);
+    if (!nm[0]) {
+        app_say("IT NEEDS A NAME");
+        return;
+    }
+    if (o >= 0 && o != U.renames) {
+        app_say("THAT NAME IS TAKEN");
+        return;
+    }
+    sound_now(&s);
+    if (U.renames >= 0 ? pre_rename(U.renames, nm) : pre_save(nm, &s)) {
+        app_say("CANNOT WRITE TO THE CARD");
+        return;
+    }
+    app_say(U.renames >= 0 ? "RENAMED" : "SAVED");
+    U.over = O_PRESETS;
+    pre_scan();
+    presets_at(pre_find(nm) + 1);
+}
+static const char LETTERS[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-";
+#define NLET ((int)sizeof LETTERS - 1)
+static char letter(char c, int d)                   /* the letter d further on */
+{
+    const char *p = c ? strchr(LETTERS, c) : LETTERS;
+    return LETTERS[((p ? (int)(p - LETTERS) : 0) + d + NLET) % NLET];
+}
+static void name_button(int b)
+{
+    int l = (int)strlen(U.name);
+    switch (b) {
+    case B_UP:
+    case B_DOWN: U.name[U.cur] = letter(U.name[U.cur], b == B_UP ? -1 : 1); break;
+    case B_LEFT: U.cur = in(U.cur - 1, 0, PRE_NAME - 1); break;
+    case B_RIGHT:
+        if (U.cur < PRE_NAME - 1) {
+            if (U.cur == l)
+                U.name[U.cur] = ' ';
+            U.cur++;
+        }
+        break;
+    case B_Y:                                       /* takes the letter before the cursor away, or the last one itself */
+        if (U.cur == l || U.cur + 1 < l || !l)
+            U.cur = in(U.cur - 1, 0, PRE_NAME - 1);
+        if (l)
+            memmove(U.name + U.cur, U.name + U.cur + 1, (size_t)(PRE_NAME - U.cur));
+        break;
+    case B_X:
+        memset(U.name, 0, sizeof U.name);
+        U.cur = 0;
+        break;
+    case B_A:
+    case B_START: name_done(); break;
+    case B_B:
+    case B_MENU: U.over = O_PRESETS; break;
+    }
+}
+static int presets_button(int b)                    /* 1: it was meant for the instrument behind the list */
+{
+    int i = U.pre - 1, sure = U.sure;
+    U.sure = 0;
+    switch (b) {
+    case B_UP: presets_at(U.pre ? U.pre - 1 : pre_count()); break;
+    case B_DOWN: presets_at(U.pre < pre_count() ? U.pre + 1 : 0); break;
+    case B_L1:
+    case B_LEFT: presets_at(U.pre - ROWS + 1); break;
+    case B_R1:
+    case B_RIGHT: presets_at(U.pre + ROWS - 1); break;
+    case B_A:
+        if (i < 0)
+            name_ask(-1);
+        else
+            preset_load(i);
+        break;
+    case B_X:
+        if (i >= 0 && sure != B_X) {
+            U.sure = B_X;
+        } else if (i >= 0) {
+            sound s;
+            sound_now(&s);
+            app_say(pre_save(pre_name(i), &s) ? "CANNOT WRITE TO THE CARD" : "SAVED OVER IT");
+            presets_at(U.pre);
+        }
+        break;
+    case B_Y:
+        if (i >= 0)
+            name_ask(i);
+        break;
+    case B_SELECT:
+        if (i >= 0 && sure != B_SELECT) {
+            U.sure = B_SELECT;
+        } else if (i >= 0) {
+            app_say(pre_delete(i) ? "CANNOT DELETE IT" : "DELETED");
+            presets_at(U.pre);
+        }
+        break;
+    case B_B:
+    case B_MENU:
+        let_go();
+        U.over = O_NONE;
+        break;
+    case B_START:
+    case B_L2:
+    case B_F1: return 1;
+    }
+    return 0;
+}
+
+enum { MI_PRESETS, MI_ROOT, MI_REC, MI_HELP, MI_BUF, MI_RALGO, MI_RALL, MI_LEARN, MI_QUIT, NMENU };
 static void menu_do(int i, int d)                   /* d: -1, 1 for left, right; 0 for A */
 {
     int k;
@@ -471,6 +661,8 @@ static void menu_do(int i, int d)                   /* d: -1, 1 for left, right;
         touch();
     } else if (d) {
         return;
+    } else if (i == MI_PRESETS) {
+        presets_open();
     } else if (i == MI_REC) {
         record();
         U.over = O_NONE;
@@ -559,7 +751,14 @@ void app_button(int b, int down, float t)
         U.since[b] = -1;
         return;
     }
-    if (held(B_R2) && b != B_R2) {                  /* the second layer */
+    if (U.over == O_NAME) {
+        name_button(b);
+        return;
+    }
+    if (U.over == O_PRESETS) {
+        if (!presets_button(b))
+            return;
+    } else if (held(B_R2) && b != B_R2) {           /* the second layer */
         switch (b) {
         case B_UP: turn(P_SCAN, 1); break;
         case B_DOWN: turn(P_SCAN, -1); break;
@@ -573,7 +772,8 @@ void app_button(int b, int down, float t)
         case B_R1: basis_set(S.basis + 12); break;
         case B_START: dice_throw(1); break;
         case B_MENU: record(); break;
-        case B_SELECT: case B_F1: freeze(); break;
+        case B_SELECT: freeze(); break;
+        case B_F1: presets_open(); return;
         case B_L2: case B_F2: keys(); break;
         }
         if (U.over)
@@ -666,6 +866,17 @@ void app_tick(float t)
             if (held(PAD8[i]) && U.since[PAD8[i]] >= 0 && t - U.since[PAD8[i]] > 0.7f) {
                 scene_store(i);
                 U.since[PAD8[i]] = -1;
+            }
+        return;
+    }
+    if (U.over == O_PRESETS || U.over == O_NAME) {  /* a direction held runs on */
+        for (i = B_UP; i <= B_RIGHT; i++)
+            if (held(i) && U.since[i] >= 0 && t > U.rep[i]) {
+                U.rep[i] = t + (U.over == O_NAME ? 0.09f : 0.12f);
+                if (U.over == O_NAME)
+                    name_button(i);
+                else
+                    presets_button(i);
             }
         return;
     }
@@ -924,17 +1135,17 @@ static void wall(void)                              /* the 27 algorithms, three 
 }
 static void menu_draw(void)
 {
-    static const char *const M[NMENU] = {"SCALE ROOT", "RECORD", "THE BUTTONS", "AUDIO BUFFER", "RESET THIS ALGORITHM", "RESET EVERYTHING", "RELEARN BUTTONS", "QUIT"};
+    static const char *const M[NMENU] = {"PRESETS", "SCALE ROOT", "RECORD", "THE BUTTONS", "AUDIO BUFFER", "RESET THIS ALGORITHM", "RESET EVERYTHING", "RELEARN BUTTONS", "QUIT"};
     int i;
     char v[48];
     text(F_TITLE, 60, 90, "BHRIKK", BONE, 1);
     rtext(F_SMALL, 964, 86, VERSION, BONE, 0.7f);
     for (i = 0; i < NMENU; i++) {
-        float y = 128.0f + 70.0f * (float)i;
+        float y = 116.0f + 65.0f * (float)i;
         col c = i == U.menu ? mixc(bg, BLACK, 0.6f) : BONE;
         if (i == U.menu)
-            rrect(40, y, 944, 62, 6, ac, 1);
-        text(F_VALUE, 64, y + 46, M[i], c, 1);
+            rrect(40, y, 944, 58, 6, ac, 1);
+        text(F_VALUE, 64, y + 44, M[i], c, 1);
         v[0] = 0;
         if (i == MI_ROOT)
             snprintf(v, sizeof v, "%s", NOTE[S.root]);
@@ -944,11 +1155,77 @@ static void menu_draw(void)
             snprintf(v, sizeof v, "%d  (%d MS)", BUFS[S.buf], (int)((float)BUFS[S.buf] / 44.1f + 0.5f));
         else if (i == MI_RALL && U.sure)
             snprintf(v, sizeof v, "SCENES TOO? A AGAIN");
-        rtext(F_VALUE, 960, y + 46, v, c, 1);
+        rtext(F_VALUE, 960, y + 44, v, c, 1);
     }
     text(F_SMALL, 64, 736, "B  BACK", BONE, 0.75f);
     snprintf(v, sizeof v, "SOUND LOAD %d%%", (int)(eng_cpu() * 100.0f + 0.5f));
     rtext(F_SMALL, 960, 736, v, BONE, 0.75f);
+}
+static void said(float t)                           /* a message, where the full-page screens have room for it */
+{
+    if (t - U.say_t < 1.8f)
+        rtext(F_LABEL, 964, 86, U.say, ac, 1);
+}
+static void presets_draw(float t)
+{
+    int r;
+    char v[48];
+    col dark = mixc(bg, BLACK, 0.6f);
+    text(F_TITLE, 60, 90, "PRESETS", BONE, 1);
+    said(t);
+    for (r = U.pre_top; r <= pre_count() && r < U.pre_top + ROWS; r++) {
+        float y = 116.0f + 62.0f * (float)(r - U.pre_top);
+        int on = r == U.pre, a = r ? pre_algo(r - 1) : S.algo;
+        col c = on ? dark : BONE;
+        if (on)
+            rrect(40, y, 944, 56, 6, ac, 1);
+        if (a >= 0) {                               /* the brick of its algorithm */
+            rect(62, y + 12, 58, 32, on ? dark : BONE, 1);
+            rect(64, y + 14, 54, 28, mixc(GLAZE[a].bg, GLAZE[a].ac, 0.22f), 1);
+        }
+        if (!r) {
+            text(F_VALUE, 142, y + 43, "SAVE THIS SOUND", c, 1);
+            rtext(F_BODY, 960, y + 39, FK_ALGOS[a].name, c, 0.85f);
+            continue;
+        }
+        snprintf(v, sizeof v, "%.30s", pre_name(r - 1));
+        while (v[1] && text_w(F_VALUE, v) > 500)
+            v[strlen(v) - 1] = 0;
+        text(F_VALUE, 142, y + 43, v, c, 1);
+        rtext(F_BODY, 960, y + 39, on && U.sure ? (U.sure == B_X ? "X AGAIN: SAVE OVER IT" : "SELECT AGAIN: DELETE IT") : a < 0 ? "CANNOT READ" : FK_ALGOS[a].name, c, on && U.sure ? 1.0f : 0.85f);
+    }
+    if (U.pre_top > 0)
+        tri(1004, 130, 12, 2, BONE, 0.8f);
+    if (U.pre_top + ROWS <= pre_count())
+        tri(1004, 654, 12, 3, BONE, 0.8f);
+    text(F_SMALL, 64, 716, U.pre ? "A  LOAD      X  SAVE OVER      Y  RENAME      SELECT  DELETE      B  BACK" : "A  NAME IT AND SAVE      B  BACK", BONE, 0.85f);
+    snprintf(v, sizeof v, "%d", pre_count());
+    rtext(F_SMALL, 960, 716, v, BONE, 0.7f);
+}
+static void name_draw(float t)
+{
+    int i, l = (int)strlen(U.name);
+    text(F_TITLE, 60, 90, U.renames >= 0 ? "RENAME" : "SAVE AS", BONE, 1);
+    said(t);
+    for (i = 0; i < PRE_NAME; i++) {
+        float x = 62.0f + 45.0f * (float)i + 22.0f;
+        char c[2] = {i < l ? U.name[i] : 0, 0}, p[2] = {0, 0};
+        int on = i == U.cur;
+        if (on)
+            rrect(x - 22, 306, 43, 84, 5, ac, 1);
+        else
+            rect(x - 19, 386, 37, 4, BONE, i < l ? 0.5f : 0.2f);
+        ctext(F_VALUE, x, 363, c, on ? mixc(bg, BLACK, 0.6f) : BONE, 1);
+        if (!on)
+            continue;
+        p[0] = letter(c[0], -1);
+        ctext(F_VALUE, x, 284, p[0] == ' ' ? "_" : p, BONE, 0.55f);
+        p[0] = letter(c[0], 1);
+        ctext(F_VALUE, x, 442, p[0] == ' ' ? "_" : p, BONE, 0.55f);
+    }
+    ctext(F_BODY, 512, 560, "UP DOWN  LETTER      LEFT RIGHT  MOVE", BONE, 0.85f);
+    ctext(F_BODY, 512, 604, "Y  TAKE ONE AWAY      X  CLEAR", BONE, 0.85f);
+    ctext(F_BODY, 512, 648, U.renames >= 0 ? "A  RENAME      B  BACK" : "A  SAVE      B  BACK", BONE, 1);
 }
 static void help_draw(void)
 {
@@ -957,12 +1234,12 @@ static void help_draw(void)
         {"LEFT  RIGHT", "change page; with a knob held, big steps"}, {"L1  R1", "BASIS, the pitch, down and up the scale"},
         {"L2", "strike a note while held"}, {"START", "HOLD: the drone on and off"}, {"SELECT", "scenes: tap loads, hold stores"},
         {"F1", "FREEZE (also R2 + SELECT)"}, {"F2", "KEYS: play the scale (also R2 + L2)"}, {"R2 HELD", "SCAN, SEED, algorithm, dice, undo, octave"},
-        {"R2 + START", "every die at once"}, {"R2 + MENU", "record to the card"}};
+        {"R2 + F1", "presets (also in the menu)"}, {"R2 + START", "every die at once"}, {"R2 + MENU", "record to the card"}};
     unsigned i;
     text(F_TITLE, 60, 90, "THE BUTTONS", BONE, 1);
     for (i = 0; i < sizeof H / sizeof *H; i++) {
-        text(F_LABEL, 60, 156.0f + 50.0f * (float)i, H[i][0], ac, 1);
-        text(F_BODY, 262, 156.0f + 50.0f * (float)i, H[i][1], BONE, 1);
+        text(F_LABEL, 60, 152.0f + 47.0f * (float)i, H[i][0], ac, 1);
+        text(F_BODY, 262, 152.0f + 47.0f * (float)i, H[i][1], BONE, 1);
     }
 }
 static col toward(col a, col b)
@@ -984,9 +1261,13 @@ void app_draw(float t)
     ac = started ? toward(ac, GLAZE[S.algo].ac) : GLAZE[S.algo].ac;
     started = 1;
     clear(bg);
-    if (U.over == O_MENU || U.over == O_HELP) {
+    if (U.over == O_MENU || U.over == O_HELP || U.over == O_PRESETS || U.over == O_NAME) {
         if (U.over == O_MENU)
             menu_draw();
+        else if (U.over == O_PRESETS)
+            presets_draw(t);
+        else if (U.over == O_NAME)
+            name_draw(t);
         else
             help_draw();
         return;
@@ -1025,7 +1306,7 @@ void app_draw(float t)
         pads8(A8, b, pads_held());
         ctext(F_BODY, 744, 540, "L1 R1  OCTAVE     START  ALL DICE", BONE, 0.85f);
         ctext(F_BODY, 744, 582, "SELECT  FREEZE     L2  KEYS", BONE, 0.85f);
-        ctext(F_BODY, 744, 624, "MENU  RECORD", BONE, 0.85f);
+        ctext(F_BODY, 744, 624, "MENU  RECORD     F1  PRESETS", BONE, 0.85f);
     } else if (U.over == O_SCENES) {
         for (i = 0; i < 8; i++)
             b[i] = S.sc[i].name;

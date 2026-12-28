@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include "../src/app.h"
 #include "../src/gfx.h"
+#include "../src/presets.h"
 static float T, rms, pk, step;
 static int fails, bad;
 static void run(float s)
@@ -45,11 +46,14 @@ int main(int c, char **v)
 {
     static char a[60001], b[60001], p[600];
     const char *d = c > 1 ? v[1] : "/tmp/bhrikk-test";
+    char pd[400];
     int i, n;
     float x, y;
     mkdir(d, 0755);
+    snprintf(pd, sizeof pd, "%s/presets", d); mkdir(pd, 0755);
+    pre_init(pd); while (pre_scan()) if (pre_delete(0)) return 2;
     snprintf(p, sizeof p, "%s/state.txt", d); remove(p);
-    gfx_init(); eng_init(44100); app_init(d, d);
+    gfx_init(); eng_init(44100); app_init(d, d, pd);
     run(5); OK(rms > 0.01f, "the first start drones by itself: rms %.3f", rms);
     tap(B_START); run(40); OK(rms < 0.2f && pk < 1, "released, tail so far peak %.3f", pk);
     for (i = 0; i < 20; i++) tap(B_L1);
@@ -75,15 +79,48 @@ int main(int c, char **v)
     /* FREEZE: it keeps sounding with the VCA shut */
     tap(B_F1); tap(B_START); run(30); OK(rms > 0.003f, "frozen and released for 30 s: rms %.4f", rms); tap(B_F1); tap(B_START);
     /* saved and loaded: the same */
-    app_save(1); state(d, a); app_init(d, d); app_save(1); state(d, b); OK(strlen(a) > 5000 && !strcmp(a, b), "the state survives a restart (%zu bytes)", strlen(a));
+    app_save(1); state(d, a); app_init(d, d, pd); app_save(1); state(d, b); OK(strlen(a) > 5000 && !strcmp(a, b), "the state survives a restart (%zu bytes)", strlen(a));
     { FILE *f = fopen(p, "w"); fputs("bhrikk 1\nnow 99 -4 77 5 -1 900\nshared nan 1e9\nalgo 3 xx\nscene 44 1 1 a\nscene 2 -9 4000 \n", f); fclose(f); }
-    app_init(d, d); run(2); OK(!bad, "a broken state file does no harm");
+    app_init(d, d, pd); run(2); OK(!bad, "a broken state file does no harm");
+    /* presets: save, change everything, load, and the sound is the same to the last digit */
+    {
+        static char x[60001], y2[60001];
+        char q[600];
+        int k;
+        FILE *f;
+        app_midi(0xC0, 22, 0); app_midi(0xB0, 20, 11); app_midi(0xB0, 36, 99); for (i = 0; i < 3; i++) tap(B_R1); run(1);
+        app_save(1); state(d, x);
+        dn(B_R2); tap(B_F1); up(B_R2); tap(B_A); tap(B_A); pre_scan();
+        OK(pre_count() == 1 && !strcmp(pre_name(0), "KILN NOISE 1") && pre_algo(0) == 22, "saved under a name of its own: %s", pre_count() ? pre_name(0) : "none");
+        app_midi(0xC0, 3, 0); app_midi(0xB0, 24, 1); app_midi(0xB0, 30, 90); tap(B_B); for (i = 0; i < 5; i++) tap(B_L1);
+        tap(B_MENU); tap(B_DOWN); tap(B_RIGHT); tap(B_RIGHT); tap(B_UP); tap(B_A); OK(app_presets_row() == 1, "the menu opens the list where it was");
+        tap(B_A); run(0.5f); app_save(1); state(d, y2);
+        { char *a1 = strstr(x, "algo 22"), *b1 = strstr(y2, "algo 22"), *a2 = strstr(x, "shared"), *b2 = strstr(y2, "shared");
+          OK(!strncmp(a1, b1, strcspn(a1, "\n")) && !strncmp(a2, b2, strcspn(a2, "\n")) && !strncmp(strstr(x, "now"), strstr(y2, "now"), 9), "loaded: algorithm, knobs, pitch and root are back"); }
+        tap(B_B); dn(B_R2); tap(B_B); up(B_R2); run(0.3f); app_save(1); state(d, y2); OK(!strncmp(strstr(y2, "now"), "now 3 ", 6), "and loading can be undone");
+        /* rename: clear, then C, A, B; then the name that is taken */
+        dn(B_R2); tap(B_F1); up(B_R2); tap(B_Y); tap(B_X); for (i = 0; i < 3; i++) tap(B_DOWN); tap(B_RIGHT); tap(B_DOWN); tap(B_RIGHT); tap(B_DOWN); tap(B_DOWN); tap(B_RIGHT); tap(B_A);
+        pre_scan(); OK(pre_count() == 1 && !strcmp(pre_name(0), "CAB"), "renamed letter by letter: %s", pre_name(0));
+        tap(B_UP); tap(B_A); tap(B_X); for (i = 0; i < 3; i++) tap(B_DOWN); tap(B_RIGHT); tap(B_DOWN); tap(B_RIGHT); tap(B_DOWN); tap(B_DOWN); tap(B_A);
+        pre_scan(); OK(pre_count() == 1 && pre_algo(0) == 22, "a taken name is refused, the old one is safe"); 
+        tap(B_X); tap(B_A); OK(pre_scan() == 1, "an empty name is refused"); tap(B_B);
+        tap(B_DOWN); tap(B_X); OK(pre_scan() == 1 && pre_algo(0) == 22, "X once only asks"); tap(B_X); pre_scan(); OK(pre_algo(0) == 3, "X twice saves over it");
+        tap(B_SELECT); tap(B_DOWN); tap(B_DOWN); tap(B_SELECT); OK(pre_scan() == 1, "moving away cancels a delete"); tap(B_SELECT); OK(pre_scan() == 0, "SELECT twice deletes");
+        /* files from elsewhere */
+        snprintf(q, sizeof q, "%s/._x.bhrikk", pd); f = fopen(q, "w"); fclose(f);
+        snprintf(q, sizeof q, "%s/a.bhrikk", pd); f = fopen(q, "wb"); for (k = 0; k < 50000; k++) fputc(rand(), f); fclose(f);
+        snprintf(q, sizeof q, "%s/b half.bhrikk", pd); f = fopen(q, "w"); fputs("bhrikk preset 1\r\nalgo 27 UNDERTOW\r\nbasis 999\r\ngen 1 nan 3 -5 1e30 7\r\nverb\r\n", f); fclose(f);
+        tap(B_B); dn(B_R2); tap(B_F1); up(B_R2); pre_scan(); OK(pre_count() == 2, "hidden files are left out");
+        dn(B_DOWN); run(2); up(B_DOWN); for (k = 0; k < 2; k++) { while (app_presets_row() != k + 1) tap(B_DOWN); tap(B_A); app_draw(T); run(1); }
+        app_save(1); state(d, y2); OK(!bad && !strncmp(strstr(y2, "now"), "now 26 ", 7), "noise is refused, half a preset loads with defaults");
+        tap(B_B); while (pre_scan()) pre_delete(0);
+    }
     /* the recorder */
     snprintf(p, sizeof p, "%s/rec.wav", d); rec_start(p); 
     for (i = 0; i < 20; i++) { run(0.25f); { extern int usleep(unsigned); usleep(30000); } }
     rec_stop(); { struct stat s; unsigned h[11]; FILE *f = fopen(p, "rb"); stat(p, &s); n = (int)fread(h, 4, 11, f); fclose(f); OK(n == 11 && h[10] == (unsigned)s.st_size - 44 && h[10] == 5 * 44100 * 4 && !rec_dropped(), "a five second WAV of the right length (%ld bytes)", (long)s.st_size); }
     /* a monkey */
     srand(3); for (i = 0; i < 6000; i++) { int k = rand() % NBTN; if (k == B_MENU || (k == B_A && rand() % 3)) continue; app_button(k, rand() & 1, T); run(0.034f); if (i % 7 == 0) app_draw(T); }
-    OK(!bad, "6000 random presses: no NaN");
+    OK(!bad, "6000 random presses: no NaN (%d presets left behind)", pre_scan());
     printf("%d failed\n", fails); return fails != 0;
 }

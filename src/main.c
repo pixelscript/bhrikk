@@ -16,7 +16,7 @@
 #include "sdl_dyn.h"
 
 #define RATE 44100
-static char data_dir[512], rec_dir[512];
+static char data_dir[512], rec_dir[512], pre_dir[512];
 static volatile sig_atomic_t stop;
 static void on_signal(int s) { (void)s; stop = 1; }
 
@@ -327,7 +327,7 @@ static int shots(const char *dir)
     snprintf(data_dir, sizeof data_dir, "%s", dir);
     gfx_init();
     eng_init(RATE);
-    app_init(dir, dir);
+    app_init(dir, dir, dir);
     run(6);
     shot(dir, "main");
     for (i = 1; i < 10; i++) {
@@ -365,8 +365,23 @@ static int shots(const char *dir)
     }
     tap(B_MENU);
     shot(dir, "menu");
-    tap(B_DOWN);
-    tap(B_DOWN);
+    tap(B_A);
+    for (i = 0; i < 12; i++) {                      /* a few presets, to have something in the list */
+        tap(B_A);
+        if (i == 3)
+            shot(dir, "name");
+        tap(B_A);
+        while (i < 11 && app_presets_row())
+            tap(B_UP);
+        app_midi(0xC0, i * 5 % 27, 0);
+        run(0.2f);
+    }
+    run(0.3f);
+    shot(dir, "presets");
+    tap(B_B);
+    tap(B_MENU);
+    for (i = 0; i < 3; i++)
+        tap(B_DOWN);
     tap(B_A);
     shot(dir, "help");
     app_learn_draw(0, B_SELECT, 6.2f);
@@ -391,7 +406,9 @@ int main(int argc, char **argv)
     snprintf(data_dir, sizeof data_dir, "%s/data", home ? home : ".");
     snprintf(rec_dir, sizeof rec_dir, "%s/recordings", home ? home : ".");
     mkdir(data_dir, 0755);
+    snprintf(pre_dir, sizeof pre_dir, "%s/presets", home ? home : ".");
     mkdir(rec_dir, 0755);
+    mkdir(pre_dir, 0755);
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
     signal(SIGHUP, on_signal);
@@ -433,7 +450,7 @@ int main(int argc, char **argv)
         return 0;
     }
     eng_init(RATE);
-    app_init(data_dir, rec_dir);
+    app_init(data_dir, rec_dir, pre_dir);
     buf = app_buffer();
     if (sound_open())
         app_say("NO SOUND DEVICE");

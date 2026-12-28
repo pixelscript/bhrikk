@@ -22,7 +22,7 @@ Download the zip for your firmware from [Releases](https://github.com/pixelscrip
 | KNULLI | `bhrikk-<version>-knulli.zip`, into the share that holds `roms` | update gamelists, then Ports > bhrikk |
 
 The first start asks for two presses (A, MENU). If they do not arrive as on a TrimUI, it asks for every button once.
-Your settings (`data`), recordings and `log.txt` are in bhrikk's own folder on the card. To update, unzip over it.
+Your settings (`data`), presets, recordings and `log.txt` are in bhrikk's own folder on the card. To update, unzip over it.
 
 ## Play
 
@@ -39,7 +39,7 @@ It starts droning. The four knobs on the screen sit where X, Y, A and B sit unde
 | SELECT | Scenes: tap a pad to load it, hold it to store. L1 R1: how long the sound takes to get there, up to 64 s |
 | F1 | FREEZE: delay and reverb keep what they have, new notes play over it |
 | F2 | KEYS: the D-pad and X Y A B play eight notes of the scale |
-| MENU | Scale root, recording, audio buffer, resets, quit |
+| MENU | Presets, scale root, recording, audio buffer, resets, quit |
 
 With **R2** held:
 
@@ -50,10 +50,28 @@ With **R2** held:
 | Y A | The algorithm before, the next |
 | X | Dice: a new SEED and SCAN |
 | START | All the dice: the generator, FORM, TIME and CELL too |
-| B | Undo (dice and scenes, 16 deep) |
+| B | Undo (dice, scenes and presets, 16 deep) |
 | L1 R1 | An octave down, up |
 | MENU | Record to a WAV file, stop |
+| F1 | Presets |
 | SELECT, L2 | FREEZE and KEYS, for handhelds without F1 and F2 |
+
+## Presets
+
+MENU > PRESETS, or R2 + F1. A preset is one whole sound: the algorithm, every knob, the reverb, modulators, walker, pitch
+and scale root. Save as many as you like, each under its own name.
+
+| Button | What it does |
+| --- | --- |
+| UP DOWN, L1 R1 | Move through the list, by a page |
+| A | Load it. On the first row: name the sound you hear and save it |
+| X, twice | Save the sound you hear over it |
+| Y | Rename |
+| SELECT, twice | Delete |
+
+The list stays open while you try them, and START, L2 and F1 still play. R2 + B brings back the sound from before.
+Each preset is a small text file in the `presets` folder, so you can back them up, or copy them to another Brick. The
+eight scenes are for switching while you play; load a preset and hold a scene pad to put it there.
 
 ## The pages
 
@@ -102,7 +120,8 @@ On a computer the arrows are the D-pad, I J K L are X Y B A, Q E are L1 R1, Spac
 Tab SELECT, Esc MENU, F G are F1 F2.
 
 `dsp/` is the sound core, `src/engine.c` the modulators, walker and recorder, `src/app.c` the instrument and its screen,
-`src/main.c` the handheld. SDL2 is looked up at run time, so the firmware's own is used and nothing is bundled.
+`src/presets.c` the preset files, `src/main.c` the handheld. SDL2 is looked up at run time, so the firmware's own is used
+and nothing is bundled.
 
 ## Releases
 

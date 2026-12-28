@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 VERSION="$(cat version.txt)"                       # release-please raises it
 CC="${CC:-cc}"
 CFLAGS="-std=gnu11 -Wall -Wextra -DVERSION=\"$VERSION\""
-SRC="src/main.c src/app.c src/engine.c src/gfx.c src/sdl_dyn.c dsp/fikh_core.c"
+SRC="src/main.c src/app.c src/presets.c src/engine.c src/gfx.c src/sdl_dyn.c dsp/fikh_core.c"
 LIBS="-lm -lpthread -ldl"
 mkdir -p build/brick build/home build/demo build/shots build/test
 host() { $CC -O2 $CFLAGS -o build/bhrikk $SRC $LIBS; }
@@ -21,7 +21,7 @@ case "$1" in
   package) brick; sh package/make.sh $VERSION ;;
   test)
     $CC -O2 $CFLAGS -o build/render_all tools/render_all.c dsp/fikh_core.c -lm
-    $CC -O2 $CFLAGS -o build/test_app tools/test_app.c src/app.c src/engine.c src/gfx.c dsp/fikh_core.c -lm -lpthread
+    $CC -O2 $CFLAGS -o build/test_app tools/test_app.c src/app.c src/presets.c src/engine.c src/gfx.c dsp/fikh_core.c -lm -lpthread
     build/render_all build/demo 8
     build/render_all --fuzz 12
     build/test_app build/test ;;
