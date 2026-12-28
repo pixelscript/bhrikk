@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/pixelscript/bhrikk/compare/v0.1.0...v0.2.0) (2026-12-28)
+
+
+### New
+
+* save, load, rename and delete presets ([0b3b53e](https://github.com/pixelscript/bhrikk/commit/0b3b53e6be48125e7dd319900e2d9d3040e98391))
+
 ## 0.1.0 (2026-12-28)
 
 
