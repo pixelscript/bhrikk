@@ -108,6 +108,17 @@ Every algorithm keeps its own GEN, PROC, FIELD and MOTION knobs. VERB, MOD and W
 A class-compliant USB MIDI device should be picked up when plugged in, if the firmware's kernel exposes it: notes, pitch
 bend, CC 1 for MORPH, program change for the algorithm, and CC 20 to 43 for the knobs with FIKH-S's numbers.
 
+### Bluetooth MIDI
+
+A BLE MIDI keyboard or controller can play bhrikk too (not yet tried on real hardware).
+
+1. Turn Bluetooth on in the handheld's settings, and put the controller in pairing mode.
+2. MENU > BLUETOOTH MIDI. Pick it from the list and press A.
+3. It is remembered, and connects by itself while bhrikk runs. SELECT twice forgets it.
+
+Notes, pitch bend, program change and control changes work the same as over USB. bhrikk connects to the controller;
+it does not show up as a MIDI device to a phone or computer.
+
 ## Build
 
     ./build.sh run      for this computer, in a window (needs SDL2: brew install sdl2)

@@ -7,6 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "gfx.h"
+#include "btmidi.h"
 #include "presets.h"
 
 const char *const BTN_NAME[NBTN] = {"UP", "DOWN", "LEFT", "RIGHT", "A", "B", "X", "Y", "L1", "R1", "L2", "R2", "SELECT", "START", "MENU", "F1", "F2"};
@@ -23,7 +24,7 @@ static struct {
     scene sc[NSC];
 } S;
 
-enum { O_NONE, O_SCENES, O_MENU, O_HELP, O_PRESETS, O_NAME };
+enum { O_NONE, O_SCENES, O_MENU, O_HELP, O_PRESETS, O_NAME, O_BT };
 static struct {
     char dir[512], rec[512];
     int page, sel, over, menu, sure;                /* over: O_* */
@@ -40,6 +41,7 @@ static struct {
     int pre, pre_top;                               /* the preset list: 0 is "save", then the presets; the first row shown */
     char name[PRE_NAME + 1];                        /* the name being typed */
     int cur, renames;                               /* where in it; which preset gets it (-1: a new one) */
+    int bt, bt_on;                                  /* the Bluetooth list: the row, and whether one was connected */
     float say_t;
     char say[64];
     int dirty, quit, learn;
@@ -648,7 +650,48 @@ static int presets_button(int b)                    /* 1: it was meant for the i
     return 0;
 }
 
-enum { MI_PRESETS, MI_ROOT, MI_REC, MI_HELP, MI_BUF, MI_RALGO, MI_RALL, MI_LEARN, MI_QUIT, NMENU };
+/* ---------------------------------------------------------------- Bluetooth --- */
+static void bt_open(void)
+{
+    let_go();
+    U.over = O_BT;
+    U.bt = 0;
+    U.sure = 0;
+    bt_look(1);
+}
+static void bt_button(int b)
+{
+    bt_dev l[BT_MAX];
+    int n = bt_list(l), sure = U.sure;
+    U.sure = 0;
+    U.bt = in(U.bt, 0, n ? n - 1 : 0);
+    switch (b) {
+    case B_UP:
+    case B_DOWN:
+        if (n)
+            U.bt = (U.bt + (b == B_UP ? n - 1 : 1)) % n;
+        break;
+    case B_A:
+        if (n && l[U.bt].state == BT_SEEN)
+            bt_connect(l[U.bt].addr);
+        break;
+    case B_SELECT:
+        if (n && !sure) {
+            U.sure = 1;
+        } else if (n) {
+            bt_forget(l[U.bt].addr);
+            app_say("FORGOTTEN");
+        }
+        break;
+    case B_B:
+    case B_MENU:
+        bt_look(0);
+        U.over = O_MENU;
+        break;
+    }
+}
+
+enum { MI_PRESETS, MI_ROOT, MI_REC, MI_HELP, MI_BUF, MI_BT, MI_RALGO, MI_RALL, MI_LEARN, MI_QUIT, NMENU };
 static void menu_do(int i, int d)                   /* d: -1, 1 for left, right; 0 for A */
 {
     int k;
@@ -663,6 +706,8 @@ static void menu_do(int i, int d)                   /* d: -1, 1 for left, right;
         return;
     } else if (i == MI_PRESETS) {
         presets_open();
+    } else if (i == MI_BT) {
+        bt_open();
     } else if (i == MI_REC) {
         record();
         U.over = O_NONE;
@@ -748,6 +793,11 @@ void app_button(int b, int down, float t)
     U.rep[b] = t + 0.35f;
     if (U.over == O_MENU || U.over == O_HELP) {
         menu_button(b);
+        U.since[b] = -1;
+        return;
+    }
+    if (U.over == O_BT) {
+        bt_button(b);
         U.since[b] = -1;
         return;
     }
@@ -852,6 +902,15 @@ void app_tick(float t)
     int i, j, d, any = 0, shift = held(B_R2);
     U.t = t;
     U.last_t = t;
+    {
+        char name[BT_NAME], said[64];
+        int on = bt_connected(name, sizeof name);
+        if (on != U.bt_on) {
+            snprintf(said, sizeof said, "%.30s %s", on ? name : "BLUETOOTH MIDI", on ? "CONNECTED" : "GONE");
+            app_say(said);
+            U.bt_on = on;
+        }
+    }
     if (U.mo.on) {                                  /* a scene on its way */
         float u = cl((t - U.mo.t0) / U.mo.len, 0, 1), s = u * u * (3 - 2 * u);
         for (i = 0; i < NK; i++)
@@ -1135,17 +1194,17 @@ static void wall(void)                              /* the 27 algorithms, three 
 }
 static void menu_draw(void)
 {
-    static const char *const M[NMENU] = {"PRESETS", "SCALE ROOT", "RECORD", "THE BUTTONS", "AUDIO BUFFER", "RESET THIS ALGORITHM", "RESET EVERYTHING", "RELEARN BUTTONS", "QUIT"};
+    static const char *const M[NMENU] = {"PRESETS", "SCALE ROOT", "RECORD", "THE BUTTONS", "AUDIO BUFFER", "BLUETOOTH MIDI", "RESET THIS ALGORITHM", "RESET EVERYTHING", "RELEARN BUTTONS", "QUIT"};
     int i;
     char v[48];
     text(F_TITLE, 60, 90, "BHRIKK", BONE, 1);
     rtext(F_SMALL, 964, 86, VERSION, BONE, 0.7f);
     for (i = 0; i < NMENU; i++) {
-        float y = 116.0f + 65.0f * (float)i;
+        float y = 112.0f + 59.0f * (float)i;
         col c = i == U.menu ? mixc(bg, BLACK, 0.6f) : BONE;
         if (i == U.menu)
-            rrect(40, y, 944, 58, 6, ac, 1);
-        text(F_VALUE, 64, y + 44, M[i], c, 1);
+            rrect(40, y, 944, 54, 6, ac, 1);
+        text(F_VALUE, 64, y + 42, M[i], c, 1);
         v[0] = 0;
         if (i == MI_ROOT)
             snprintf(v, sizeof v, "%s", NOTE[S.root]);
@@ -1155,7 +1214,9 @@ static void menu_draw(void)
             snprintf(v, sizeof v, "%d  (%d MS)", BUFS[S.buf], (int)((float)BUFS[S.buf] / 44.1f + 0.5f));
         else if (i == MI_RALL && U.sure)
             snprintf(v, sizeof v, "SCENES TOO? A AGAIN");
-        rtext(F_VALUE, 960, y + 44, v, c, 1);
+        else if (i == MI_BT)
+            bt_connected(v, 17);
+        rtext(F_VALUE, 960, y + 42, v, c, 1);
     }
     text(F_SMALL, 64, 736, "B  BACK", BONE, 0.75f);
     snprintf(v, sizeof v, "SOUND LOAD %d%%", (int)(eng_cpu() * 100.0f + 0.5f));
@@ -1227,6 +1288,33 @@ static void name_draw(float t)
     ctext(F_BODY, 512, 604, "Y  TAKE ONE AWAY      X  CLEAR", BONE, 0.85f);
     ctext(F_BODY, 512, 648, U.renames >= 0 ? "A  RENAME      B  BACK" : "A  SAVE      B  BACK", BONE, 1);
 }
+static void bt_draw(float t)
+{
+    static const char *const ST[4] = {"A  CONNECT", "CONNECTING", "CONNECTED", "NOT FOUND YET"};
+    bt_dev l[BT_MAX];
+    int n = bt_list(l), i, top;
+    col dark = mixc(bg, BLACK, 0.6f);
+    char v[BT_NAME];
+    text(F_TITLE, 60, 90, "BLUETOOTH MIDI", BONE, 1);
+    said(t);
+    U.bt = in(U.bt, 0, n ? n - 1 : 0);
+    top = U.bt > 7 ? U.bt - 7 : 0;
+    for (i = top; i < n && i < top + 8; i++) {
+        float y = 130.0f + 62.0f * (float)(i - top);
+        col c = i == U.bt ? dark : BONE;
+        if (i == U.bt)
+            rrect(40, y, 944, 56, 6, ac, 1);
+        snprintf(v, sizeof v, "%s", l[i].name);
+        while (v[0] && text_w(F_VALUE, v) > 600)
+            v[strlen(v) - 1] = 0;
+        text(F_VALUE, 64, y + 43, v, c, 1);
+        rtext(F_BODY, 960, y + 39, i == U.bt && U.sure ? "SELECT AGAIN: FORGET IT" : ST[l[i].state], c, 1);
+    }
+    if (!n)
+        ctext(F_BODY, 512, 340, "SEARCHING. PUT YOUR KEYBOARD IN PAIRING MODE.", BONE, 0.85f);
+    ctext(F_BODY, 512, 660, bt_note(), ac, 1);
+    text(F_SMALL, 64, 736, "A  CONNECT      SELECT  FORGET      B  BACK", BONE, 0.85f);
+}
 static void help_draw(void)
 {
     static const char *const H[][2] = {
@@ -1261,13 +1349,15 @@ void app_draw(float t)
     ac = started ? toward(ac, GLAZE[S.algo].ac) : GLAZE[S.algo].ac;
     started = 1;
     clear(bg);
-    if (U.over == O_MENU || U.over == O_HELP || U.over == O_PRESETS || U.over == O_NAME) {
+    if (U.over == O_MENU || U.over == O_HELP || U.over == O_PRESETS || U.over == O_NAME || U.over == O_BT) {
         if (U.over == O_MENU)
             menu_draw();
         else if (U.over == O_PRESETS)
             presets_draw(t);
         else if (U.over == O_NAME)
             name_draw(t);
+        else if (U.over == O_BT)
+            bt_draw(t);
         else
             help_draw();
         return;

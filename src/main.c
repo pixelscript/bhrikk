@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* bhrikk: the handheld around the instrument: window, sound device, buttons (and learning them), USB MIDI.
+/* bhrikk: the handheld around the instrument: window, sound device, buttons (and learning them), USB and Bluetooth MIDI.
  *   bhrikk                          run
  *   bhrikk --shots dir              draw every screen into dir as BMP, without SDL (tests, docs) */
 #include <dirent.h>
@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "app.h"
+#include "btmidi.h"
 #include "gfx.h"
 #include "sdl_dyn.h"
 
@@ -380,8 +381,13 @@ static int shots(const char *dir)
     shot(dir, "presets");
     tap(B_B);
     tap(B_MENU);
-    for (i = 0; i < 3; i++)
+    for (i = 0; i < 5; i++)
         tap(B_DOWN);
+    tap(B_A);
+    shot(dir, "bluetooth");
+    tap(B_B);
+    tap(B_UP);
+    tap(B_UP);
     tap(B_A);
     shot(dir, "help");
     app_learn_draw(0, B_SELECT, 6.2f);
@@ -451,6 +457,7 @@ int main(int argc, char **argv)
     }
     eng_init(RATE);
     app_init(data_dir, rec_dir, pre_dir);
+    bt_init(data_dir);
     buf = app_buffer();
     if (sound_open())
         app_say("NO SOUND DEVICE");
@@ -461,6 +468,11 @@ int main(int argc, char **argv)
         while (SDL_PollEvent(&e))
             event(&e, t);
         midi_poll(t);
+        {
+            int st, d1, d2;
+            while (bt_read(&st, &d1, &d2))
+                app_midi(st, d1, d2);
+        }
         app_tick(t);
         app_save(0);
         if (app_wants_learn())
@@ -478,6 +490,7 @@ int main(int argc, char **argv)
             SDL_Delay(16 - d);
     }
     app_save(1);
+    bt_stop();
     rec_stop();
     eng_hold(0);                                    /* out, softly */
     eng_panic();

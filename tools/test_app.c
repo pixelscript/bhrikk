@@ -6,6 +6,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "../src/app.h"
+#include "../src/btmidi.h"
 #include "../src/gfx.h"
 #include "../src/presets.h"
 static float T, rms, pk, step;
@@ -42,6 +43,27 @@ static long state(const char *d, char *o)
     f = fopen(p, "r"); if (!f) return 0;
     n = (long)fread(o, 1, 60000, f); o[n] = 0; fclose(f); return n;
 }
+static int got[16][3], ngot;
+static void take(void *u, int st, int d1, int d2) { (void)u; if (ngot < 16) { got[ngot][0] = st; got[ngot][1] = d1; got[ngot][2] = d2; ngot++; } }
+static void packets(void)
+{
+    int run_st = 0;
+    static const uint8_t one[] = {0x80, 0x81, 0x90, 60, 100}, many[] = {0x80, 0x81, 0x90, 60, 100, 64, 90, 0x82, 67, 80, 0x83, 0x80, 60, 0},
+        prog[] = {0x80, 0x81, 0xC0, 5, 0x82, 0xE0, 0, 64}, clock[] = {0x80, 0x81, 0xB0, 1, 0x82, 0xF8, 77},
+        sx1[] = {0x80, 0x81, 0xF0, 1, 2, 3}, sx2[] = {0x80, 4, 5, 0x82, 0xF7, 0x83, 0x90, 61, 1}, junk[] = {0x10, 0x90, 60, 100};
+    ngot = 0; bt_parse(one, sizeof one, &run_st, take, NULL);
+    OK(ngot == 1 && got[0][0] == 0x90 && got[0][1] == 60 && got[0][2] == 100, "BLE packet: one note");
+    ngot = 0; bt_parse(many, sizeof many, &run_st, take, NULL);
+    OK(ngot == 4 && got[1][1] == 64 && got[2][1] == 67 && got[3][0] == 0x80, "BLE packet: running status and new timestamps (%d)", ngot);
+    ngot = 0; bt_parse(prog, sizeof prog, &run_st, take, NULL);
+    OK(ngot == 2 && got[0][0] == 0xC0 && got[0][1] == 5 && got[1][0] == 0xE0 && got[1][2] == 64, "BLE packet: program and bend");
+    ngot = 0; bt_parse(clock, sizeof clock, &run_st, take, NULL);
+    OK(ngot == 1 && got[0][1] == 1 && got[0][2] == 77, "BLE packet: a clock in the middle of a message");
+    ngot = 0; run_st = 0; bt_parse(sx1, sizeof sx1, &run_st, take, NULL); bt_parse(sx2, sizeof sx2, &run_st, take, NULL);
+    OK(ngot == 1 && got[0][1] == 61, "BLE packet: sysex is skipped, also across packets (%d)", ngot);
+    ngot = 0; bt_parse(junk, sizeof junk, &run_st, take, NULL); bt_parse(one, 0, &run_st, take, NULL); bt_parse(one, 3, &run_st, take, NULL);
+    OK(ngot == 0, "BLE packet: broken ones give nothing");
+}
 int main(int c, char **v)
 {
     static char a[60001], b[60001], p[600];
@@ -50,6 +72,7 @@ int main(int c, char **v)
     int i, n;
     float x, y;
     mkdir(d, 0755);
+    packets();
     snprintf(pd, sizeof pd, "%s/presets", d); mkdir(pd, 0755);
     pre_init(pd); while (pre_scan()) if (pre_delete(0)) return 2;
     snprintf(p, sizeof p, "%s/state.txt", d); remove(p);
